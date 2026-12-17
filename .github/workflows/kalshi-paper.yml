@@ -1,16 +1,7 @@
-# Paper trading on Kalshi's 15-minute Bitcoin market (kalshi_paper.py).
-# It only reads public market data; it never logs in or places an order.
-#
-# This repository is public, so nothing private appears in it or in the logs:
-#   - the strategies come from the KALSHI_STRATEGIES secret (the contents of strategies.py)
-#   - results are committed to the paper-trading branch encrypted with the
-#     KALSHI_PASSWORD secret, as paper_trades.csv.enc
-#   - the script runs with --quiet, so the logs show no trades or results
-#
-# Each run trades for about 5h45m. The schedule fires hourly; the concurrency
-# group keeps one run going and one waiting, so runs follow each other closely.
+# Runs for about 5h45m at a time, back to back. Needs the KALSHI_STRATEGIES and
+# KALSHI_PASSWORD secrets. Output is encrypted and the logs stay quiet.
 # To stop: disable this workflow in the Actions tab.
-name: Kalshi paper trading
+name: Scheduled run
 
 on:
   schedule:
@@ -35,7 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Write the strategies from the secret
+      - name: Write config from secrets
         env:
           KALSHI_STRATEGIES: ${{ secrets.KALSHI_STRATEGIES }}
         run: |
@@ -45,7 +36,7 @@ jobs:
           fi
           printf '%s\n' "$KALSHI_STRATEGIES" > strategies.py
 
-      - name: Get the results so far
+      - name: Get previous output
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -60,14 +51,14 @@ jobs:
             $ENC -d -in paper_trades.csv.enc -out paper_trades.csv
           fi
 
-      - name: Paper trade
+      - name: Run
         id: trade
         working-directory: data
         run: python3 -u ../kalshi_paper.py --quiet --hours 5.75
 
-      # Runs even if trading failed or timed out, but never when an earlier step
-      # failed (a wrong password must not overwrite the saved results).
-      - name: Save the results, encrypted
+      # Runs even if the run step failed or timed out, but never when an earlier
+      # step failed (a wrong password must not overwrite the saved results).
+      - name: Save output, encrypted
         if: always() && steps.trade.outcome != 'skipped'
         working-directory: data
         run: |
@@ -76,6 +67,6 @@ jobs:
           rm -f paper_trades.csv paper_trades.csv.tmp
           git add paper_trades.csv.enc
           git diff --cached --quiet && exit 0
-          git commit -m "Paper trades up to $(date -u '+%Y-%m-%d %H:%M') UTC"
+          git commit -m "Update $(date -u '+%Y-%m-%d %H:%M') UTC"
           for i in 1 2 3 4; do git push origin HEAD:refs/heads/paper-trading && exit 0; sleep $((i * 5)); done
           exit 1
