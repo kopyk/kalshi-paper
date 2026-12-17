@@ -1,0 +1,81 @@
+# Paper trading on Kalshi's 15-minute Bitcoin market (kalshi_paper.py).
+# It only reads public market data; it never logs in or places an order.
+#
+# This repository is public, so nothing private appears in it or in the logs:
+#   - the strategies come from the KALSHI_STRATEGIES secret (the contents of strategies.py)
+#   - results are committed to the paper-trading branch encrypted with the
+#     KALSHI_PASSWORD secret, as paper_trades.csv.enc
+#   - the script runs with --quiet, so the logs show no trades or results
+#
+# Each run trades for about 5h45m. The schedule fires hourly; the concurrency
+# group keeps one run going and one waiting, so runs follow each other closely.
+# To stop: disable this workflow in the Actions tab.
+name: Kalshi paper trading
+
+on:
+  schedule:
+    - cron: "7 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: kalshi-paper
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  KALSHI_PASSWORD: ${{ secrets.KALSHI_PASSWORD }}
+  ENC: openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 -pass env:KALSHI_PASSWORD
+
+jobs:
+  trade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 358
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Write the strategies from the secret
+        env:
+          KALSHI_STRATEGIES: ${{ secrets.KALSHI_STRATEGIES }}
+        run: |
+          if [ -z "$KALSHI_STRATEGIES" ] || [ -z "$KALSHI_PASSWORD" ]; then
+            echo "::error::Add the KALSHI_STRATEGIES and KALSHI_PASSWORD secrets (see README)."
+            exit 1
+          fi
+          printf '%s\n' "$KALSHI_STRATEGIES" > strategies.py
+
+      - name: Get the results so far
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code --heads origin paper-trading; then
+            git fetch origin paper-trading
+            git worktree add --detach data FETCH_HEAD
+          else
+            git worktree add --orphan -b paper-trading data
+          fi
+          cd data
+          if [ -f paper_trades.csv.enc ]; then
+            $ENC -d -in paper_trades.csv.enc -out paper_trades.csv
+          fi
+
+      - name: Paper trade
+        id: trade
+        working-directory: data
+        run: python3 -u ../kalshi_paper.py --quiet --hours 5.75
+
+      # Runs even if trading failed or timed out, but never when an earlier step
+      # failed (a wrong password must not overwrite the saved results).
+      - name: Save the results, encrypted
+        if: always() && steps.trade.outcome != 'skipped'
+        working-directory: data
+        run: |
+          [ -f paper_trades.csv ] || exit 0
+          $ENC -e -salt -in paper_trades.csv -out paper_trades.csv.enc
+          rm -f paper_trades.csv paper_trades.csv.tmp
+          git add paper_trades.csv.enc
+          git diff --cached --quiet && exit 0
+          git commit -m "Paper trades up to $(date -u '+%Y-%m-%d %H:%M') UTC"
+          for i in 1 2 3 4; do git push origin HEAD:refs/heads/paper-trading && exit 0; sleep $((i * 5)); done
+          exit 1

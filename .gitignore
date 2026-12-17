@@ -1,0 +1,4 @@
+__pycache__/
+strategies.py
+paper_trades.csv
+paper_trades.csv.tmp
